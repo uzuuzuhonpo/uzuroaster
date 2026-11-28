@@ -1,13 +1,12 @@
-#define WEBSOCKETS_SERVER_CLIENT_MAX 2  // patched: 16->2 TIME_WAIT対策  // デフォルト4　ゾンビ対策で保険として
+#define WEBSOCKETS_SERVER_CLIENT_MAX 5  // デフォルト5　ゾンビ対策で保険として
 #define MAX_ROAST_TIME  1800
 #define MAX_TEMPERATURE 999.9
 #define MIN_TEMPERATURE -99.9
 #define MAX_WIFI_CONNECTION   1 //10  //デフォルト。複数繋げると切断時にWebSocketゴースト？が残って処理が重くなるため当面1個だけ接続許可(温度を送信するところをコメントアウトで問題なく動く)
-#define ELEGANTOTA_USE_ASYNC_WEBSERVER 1 // OTAアップデート用(実際はElegantoTA.hのdefineを書き換える必要あり)
 #define MOVING_WINDOW_SIZE 20
 #define REMOVE_COUNT 4
-#define MAX_SAVED_SETTINGS 8
-#define SAVED_SETTING_SCHEMA 2
+#define MAX_SAVED_SETTINGS 4
+#define SAVED_SETTING_SCHEMA 1
 
 #define IP_LED_OFF 0
 #define IP_LED_AP  1
@@ -32,6 +31,7 @@
 // Prototype
 void CommandProcess(String& command, const uint8_t* params = NULL);
 void BroadcastMessage(String &message);
+void BroadcastMessage(const char* message, size_t len);
 void AppendMorseFeedback(const String& message);
 void QueueMorseFeedback(const String& message);
 
@@ -39,8 +39,8 @@ void QueueMorseFeedback(const String& message);
 // Global Variables
 //////////////////////////////////////////////////////////////////////////
 //■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■
-const String version = "1.3.4-patched";
-const String CodeName ="Antigua-TIMEWAIT-Fix";
+const String version = "1.4.2";
+const String CodeName ="Antigua";
 //■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■
 String SerialNumber = "";
 TaskHandle_t taskHandle;
@@ -249,7 +249,7 @@ public:
   void setWhereFrom(int type) {
     whereTo = type;
   }
-  
+
 template<typename T>
   void print(T value) {
     if (whereTo == CONSOLE_USB) {
@@ -316,52 +316,44 @@ SerialWrapper MySerial;
 //////////////////////////////////////////////////////////////////////////
 class MovingAverage {
 private:
-    std::deque<double> window;
+    double window[MOVING_WINDOW_SIZE];
     int windowSize;
-    int trimSize;  // 除外する最大・最小の数（両方とも）
-    
+    int trimSize;
+    int currentIndex = 0;
+    int count = 0;
+
 public:
-    // コンストラクタ：ウィンドウサイズと除外数を指定
-    MovingAverage(int size, int trim) : windowSize(size), trimSize(trim) {}
+    MovingAverage(int size, int trim) : windowSize(size), trimSize(trim) {
+        memset(window, 0, sizeof(window));
+    }
 
     double addValue(double value) {
-        window.push_back(value);
+        window[currentIndex] = value;
+        currentIndex = (currentIndex + 1) % windowSize;
+        if (count < windowSize) count++;
 
-        // ウィンドウがオーバーしたら最古の値を削除（20個に保つ）
-        while (window.size() > windowSize) {
-            window.pop_front();
+        if (count < trimSize * 2 + 1) {
+            return value;
         }
 
-        // 十分な数が集まるまで平均は計算しない
-        if (window.size() < trimSize * 2 + 1) {
-            return value;  // データが不足してるのでとりあえず瞬時値を出す
-        }
+        // ヒープ（malloc）を使わず、スタック上に固定配列をとってソート
+        double sorted[MOVING_WINDOW_SIZE];
+        memcpy(sorted, window, sizeof(double) * count);
+        std::sort(sorted, sorted + count);
 
-        // ソートしてコピー
-        std::vector<double> sorted(window.begin(), window.end());
-        std::sort(sorted.begin(), sorted.end());
-
-        // 最大と最小を除いた範囲で平均を取る
         double sum = 0.0;
-        for (int i = trimSize; i < sorted.size() - trimSize; ++i) {
+        for (int i = trimSize; i < count - trimSize; ++i) {
             sum += sorted[i];
         }
 
-        int count = sorted.size() - trimSize * 2;
-        return sum / count;
+        return sum / (count - trimSize * 2);
     }
 
-    // 全ウィンドウを同じ値で埋める
     void setImmediateData(double temp_data) {
-        // 現在のウィンドウのサイズを維持したまま、全てtemp_dataで上書きする
-        window.assign(windowSize, temp_data);
-
-        // for (const auto& val : window) {
-        //   MySerial.print(val);
-        //   MySerial.print(" ");
-        // }
-        // MySerial.println("");
-
+        for (int i = 0; i < windowSize; ++i) {
+            window[i] = temp_data;
+        }
+        count = windowSize;
     }
 };
 
@@ -568,7 +560,7 @@ MovingAverage ma(MOVING_WINDOW_SIZE, REMOVE_COUNT);  // 10個の値で移動平�
 void ReadTempTask(void *pvParameters) {
   String text;
   const int CYCLE_PERIOD = 250; // サンプリング周期 250ms
-  const TickType_t delay = pdMS_TO_TICKS(CYCLE_PERIOD); 
+  const TickType_t delay = CYCLE_PERIOD; 
   int ss = 1;
   int mm = 0; 
   double bt;
@@ -586,7 +578,6 @@ void ReadTempTask(void *pvParameters) {
   while (true) {
     bt = ReadThermoCoupleWithGuard();
     avg = ma.addValue(bt);
-    String msg;
 
     if (SimulateCount > 0.5) {
       avg = SimulateCount;
@@ -615,8 +606,13 @@ void ReadTempTask(void *pvParameters) {
           // USB SerialがONの時はJSONタイプ以外の温度データは送信しない
         }
         else {
-          String result = Prefix + text + Suffix;
-          MySerial.println(result);
+          char fmt[16];
+          snprintf(fmt, sizeof(fmt), "%%.%df", TemperatureDigit);  // 例: TemperatureDigit=1なら "%.1f" という文字列を作る
+          char tempStr[16];
+          snprintf(tempStr, sizeof(tempStr), fmt, AverageTemperature);  // 出来上がった書式で、実際に数値を文字列化
+          char buf[64];
+          snprintf(buf, sizeof(buf), "%s%s%s", Prefix.c_str(), tempStr, Suffix.c_str());
+          MySerial.println(buf);          
         }
       }
     }
@@ -635,18 +631,31 @@ void ReadTempTask(void *pvParameters) {
       }
     }
 
-     vTaskDelay(delay); // FreeRTOS流のdelay
+     vTaskDelay(pdMS_TO_TICKS(delay)); 
   }
 }
 
 //////////////////////////////////////////////////////////////////////////
-void sendMessage(String message) {
-  StaticJsonDocument<128> json;
-  json["msg"] = message;
+// void sendMessage(String message) {
+//   StaticJsonDocument<128> json;
+//   json["msg"] = message;
+//   String payload;
+//   serializeJson(json, payload);
+//   BroadcastMessage(payload);
+// }
 
-  String payload;
-  serializeJson(json, payload);
-  BroadcastMessage(payload);
+void sendMessage(const char* message) {
+  StaticJsonDocument<256> json;
+  json["msg"] = message;  // const char*をそのまま渡せる、ArduinoJsonが内部でコピーしてくれる
+  char buf[256];
+  size_t len = serializeJson(json, buf, sizeof(buf) - 1);
+  if (len >= sizeof(buf) - 1) {
+    MySerial.println("警告: sendMessageバッファ不足");
+    return;
+  }
+  buf[len] = '\n';
+  len += 1;
+  BroadcastMessage(buf, len);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -707,12 +716,10 @@ void setup() {
     return;
   }
     // LittleFSのファイルをWebサーバーとして提供
-  ServerObject.serveStatic("/", LittleFS, "/").setCacheControl("no-cache");
-  DefaultHeaders::Instance().addHeader("Cache-Control", "no-store, must-revalidate");
-  DefaultHeaders::Instance().addHeader("Pragma", "no-cache");
+  ServerObject.serveStatic("/", LittleFS, "/");
 
   WiFiSetup();
-  ServoSetup();
+  //ServoSetup();
   ThermoCoupleSetup();
   TaskSetup();
   IOSetup();
@@ -728,8 +735,6 @@ void setup() {
   TempOffset = preferences.getDouble("temp_offset", 0.0);
   TempGain = preferences.getDouble("temp_gain", 1.0);
   preferences.end();
-
-  //ControlServo();
 
   // デバッグ用（リセットの度にカウントアップ）
   preferences.begin("system", false);
@@ -781,20 +786,21 @@ void ControlLED(bool onoff){
 void loop() {
   PollSerial();
   webSocket.loop();
-  //ElegantOTA.loop();  // 2026.2.23
-  delay(10);
+  dnsServer.processNextRequest(); // 2026.9.11
+  vTaskDelay(pdMS_TO_TICKS(10));
   counterx++;
   wifiConnected = (WiFi.status() == WL_CONNECTED) || (WiFi.softAPgetStationNum() >= 1); // 2026.2.20 STAmode
   statusLEDProc();
   readBootButton();
-  //RGB_LEDLoop();
+  //RGB_LEDLoop();  for Freenove board
 
   if (!(wifiConnected || /* webSocketConnected || */ UsbSerial)) {  // 2026.2.20 WiFi接続が解除されたらroastingもオフ
     roasting = false;
   }
   if (UsbSerial) return;  // USB接続時にWebSocketでは送信しない
   if ((counterx % 300) == 0) {
-    sendMessage("KEEP_ALIVE");  // 3秒毎にキープアライブを送信
+    const char keep[] = "KEEP_ALIVE";
+    sendMessage(keep);
   }
 }
 
@@ -1079,10 +1085,20 @@ String SavedSettingKey(const char* prefix, int slot) {
 bool FindSavedSetting(const String& name, int& matchingSlot, int& emptySlot) {
   matchingSlot = -1;
   emptySlot = -1;
+
+  nvs_handle_t handle;
+  esp_err_t openResult = nvs_open("profiles", NVS_READONLY, &handle);
+  if (openResult == ESP_ERR_NVS_NOT_FOUND) {
+    return true;
+  }
+  if (openResult != ESP_OK) {
+    return false;
+  }
+  nvs_close(handle);
+
   if (!preferences.begin("profiles", true)) {
     return false;
   }
-
   for (int slot = 0; slot < MAX_SAVED_SETTINGS; ++slot) {
     String nameKey = SavedSettingKey("n", slot);
     String dataKey = SavedSettingKey("d", slot);
@@ -1371,7 +1387,6 @@ bool SaveCurrentSetting(const String& name, String& error) {
     error = "Could not open settings storage.";
     return false;
   }
-
   int slot = matchingSlot >= 0 ? matchingSlot : emptySlot;
   if (slot < 0) {
     error = "Maximum saved settings reached (" + String(MAX_SAVED_SETTINGS) + ").";
@@ -1380,15 +1395,10 @@ bool SaveCurrentSetting(const String& name, String& error) {
 
   JsonDocument doc;
   doc["schema"] = SAVED_SETTING_SCHEMA;
-  if (!SnapshotSettings(doc, error)) {
+  if (!SnapshotSettings(doc, error) || doc.overflowed()) {
+    if (error.length() == 0) error = "Settings are too large to serialize.";
     return false;
   }
-
-  if (doc.overflowed()) {
-    error = "Settings are too large to serialize.";
-    return false;
-  }
-
   String json;
   if (serializeJson(doc, json) == 0) {
     error = "Could not serialize settings as JSON.";
@@ -1422,7 +1432,6 @@ bool LoadSavedSetting(const String& name, String& error) {
     error = "Setting not found: " + name;
     return false;
   }
-
   if (!preferences.begin("profiles", true)) {
     error = "Could not open settings storage.";
     return false;
@@ -1567,7 +1576,7 @@ void CommandProcess(String& command, const uint8_t* params) {
       preferences.putBool("morsemode", false);
       preferences.getInt("lowpowermode", false);
       preferences.end();
-      delay(100);     
+      delay(10);     
     }
     roasting = false;
     MySerial.println("Resetting UZU ROASTER System...");
@@ -1709,7 +1718,7 @@ void CommandProcess(String& command, const uint8_t* params) {
         ESP.restart();
     }
   }
-  else if (command == "stapassword" || command.startsWith("stapassword ")) {
+  else if (command.startsWith("stapassword ")) {
     str = (command.length() > 12) ? command.substring(12) : "";
     str.trim();
     bool doRestart = false;
@@ -1726,17 +1735,24 @@ void CommandProcess(String& command, const uint8_t* params) {
       MySerial.println("Error: Password must be at least 8 characters!");
       return;
     }
+    CurrentStaPassword = str;
     if (str == "") {
       MySerial.println("STA Password: No Password");
     } else {
-      MySerial.println("STA Password: " + str);
+      MySerial.println("STA Password: " + CurrentStaPassword);
     }
     preferences.begin("wifi", false);
-    preferences.putString("stapass", str);
+    preferences.putString("stapass", CurrentStaPassword);
     preferences.end();
-    CurrentStaPassword = str;
     if (doRestart) {
       ESP.restart();
+    }
+  }
+  else if (command == "stapassword") {
+    if (CurrentStaPassword == "") {
+      MySerial.println("STA Password: No Password");
+    } else {
+      MySerial.println("STA Password: " + CurrentStaPassword);
     }
   }
   else if (command == "wifimode") {
@@ -1897,8 +1913,8 @@ void CommandProcess(String& command, const uint8_t* params) {
         TempOffset = ideal_L - (TempGain * raw_L);
 
         MySerial.println("Mode: Full Calibration");
-        MySerial.print("New Gain  (a): "); Serial.println(TempGain, 4);
-        MySerial.print("New Offset(b): "); Serial.println(TempOffset, 4);
+        MySerial.print("New Gain  (a): "); MySerial.println(TempGain, 4);
+        MySerial.print("New Offset(b): "); MySerial.println(TempOffset, 4);
       }
     }
     preferences.begin("temperature", false);
@@ -2036,10 +2052,10 @@ void CommandProcess(String& command, const uint8_t* params) {
     if (!file) {
       MySerial.println("Error: File not found.");
     } else {
-      if (!UsbSerial) {
-        MySerial.println("This command is not available for WebSocket.");
-        return;
-      }
+      // if (!UsbSerial) {
+      //   MySerial.println("This command is not available for WebSocket.");
+      //   return;
+      // }
       while (file.available()) {
         MySerial.print((char)file.read());
       }
@@ -2306,8 +2322,9 @@ void CommandProcess(String& command, const uint8_t* params) {
     MySerial.println("[FreeRTOS]");
     MySerial.println("  Tick count    : " + String(xTaskGetTickCount()));
     MySerial.println("  Task count    : " + String(uxTaskGetNumberOfTasks()));
-    MySerial.println("  Stack(loop)   : " + String(uxTaskGetStackHighWaterMark(NULL)) + " bytes remaining");
-    MySerial.println("  Stack(temp)   : " + String(uxTaskGetStackHighWaterMark(taskHandle)) + " bytes remaining");
+    char buft[512]; vTaskList(buft);
+    MySerial.println("  Tasks         : ");
+    MySerial.print(String(buft));
     // チップ情報
     MySerial.println("[Chip]");
     MySerial.println("  Chip model    : " + String(ESP.getChipModel()));
@@ -2338,9 +2355,9 @@ void CommandProcess(String& command, const uint8_t* params) {
   }
   else if (command == "help") {
     MySerial.println("Available commands:");
-    MySerial.println("savesetting <name>- Saves the current persistent settings as JSON (max " + String(MAX_SAVED_SETTINGS) + ").");
-    MySerial.println("loadsetting <name>- Restores a saved setting and restarts the system.");
-    MySerial.println("delsetting <name> - Deletes a saved setting.");
+    MySerial.println("savesetting <name> - Saves persistent settings as JSON (max " + String(MAX_SAVED_SETTINGS) + ").");
+    MySerial.println("loadsetting <name> - Restores a saved setting and restarts the system.");
+    MySerial.println("delsetting <name>  - Deletes a saved setting.");
     MySerial.println("reset             - Resets the system and reboots.");
     MySerial.println("reset all         - Resets to factory settings.");
     MySerial.println("wifi <on/off>     - Enables or disables WiFi.");
@@ -2396,7 +2413,7 @@ void CommandProcess(String& command, const uint8_t* params) {
     MySerial.println("wifimode <ap/sta> - changes WiFi mode(AP or STA) and restarts.");
     MySerial.println("maxwifi <number>  - Sets maximum WiFi connection(AP mode).");
     MySerial.println("lowenergy <on/off>- Sets low energy mode.");
-    MySerial.println("morsemode <on/off>- Enables or disables Morse signal UI mode.");
+    MySerial.println("morsemode <on/off> - Enables or disables Morse signal UI mode.");
     MySerial.println("tgain <number>    - Calculates and sets temperture gain - a as [y = ax + b] or displays a if <number> is empty.");
     MySerial.println("tgain reset       - Resets temperture gain to 1.");
     MySerial.println("toffset <number>  - Calculates and sets temperture offset - b as [y = ax + b] or displays b if <number> is empty.");
@@ -2409,24 +2426,30 @@ void CommandProcess(String& command, const uint8_t* params) {
   else if (command == "getData" || command == "get_data") {  // Artisan command {"command":"getData","id":82225} ⇒response {"id":82225,"data":{"bt":20.3}}
     StaticJsonDocument<256> requestDoc;
     deserializeJson(requestDoc, params);
-    long idx = requestDoc["id"]; 
+    long idx = requestDoc["id"];
+
     StaticJsonDocument<256> responseDoc;
     responseDoc["id"] = idx;
     responseDoc["uzcp"] = "1.0";
     responseDoc["type"] = "response";
-    responseDoc["ts"] = 1700001020.0;     // 本来は現在のUNIXタイムスタンプを入れる場所
-    responseDoc["src"] = "roaster-01";    // 自分の名前
-    responseDoc["dst"] = "*"; // 送り先の名前
-    responseDoc["ref_id"] = "cmd" + String(idx); // リクエストIDを参照
+    responseDoc["ts"] = 1700001020.0;
+    responseDoc["src"] = "UZ-01";
+    responseDoc["dst"] = "*";
+
+    // "cmd" + 数字 を、Stringを使わずchar配列で組み立てる
+    char refId[24];
+    snprintf(refId, sizeof(refId), "cmd%ld", idx);
+    responseDoc["ref_id"] = refId;  // ArduinoJsonは、const char*を渡すとちゃんと内部でコピーしてくれる
     responseDoc["status"] = "ok";
-    // "data" という名前の新しい箱を作る
+
     JsonObject data_ = responseDoc.createNestedObject("data");
-    // その箱の中に "bt" を入れる
     data_["bt"] = roundf(AverageTemperature * 10) / 10.0;
-    String response;
-    serializeJson(responseDoc, response);
-    response += "\n";
-    BroadcastMessage(response);
+
+    char buf[256];
+    size_t len = serializeJson(responseDoc, buf, sizeof(buf) - 1);  // -1で改行の余白を確保
+    buf[len] = '\n';
+    len += 1;
+    BroadcastMessage(buf, len);
   }
   else if (command == "READ") { // Artisan TC4用 （この設定にする時は"temp off"コマンドを実行してシリアルデータは何も送らない状態にする必要がある）
     // フォーマット: "0.00,BT,ET,0.00"
@@ -2486,18 +2509,9 @@ void PollSerial() {
 void TaskSetup()
 {
   // タスクを起動
-  xTaskCreatePinnedToCore(
-    ReadTempTask,         // タスク関数
-    "My60HzTask",   // 名前
-    4096,           // スタックサイズ（バイト）
-    NULL,           // パラメータ
-    1,              // 優先度
-    &taskHandle,    // ハンドル格納先
-    1               // CPUコア番号（0 or 1）
-  );
-
-  xTaskCreateUniversal(LEDDisplayTask, "TEMPERATURE_LED", 4096, NULL, 5, NULL, 0);
-  xTaskCreateUniversal(WiFiInspectionTask, "WIFI_INSPECTION", 4096, NULL, 6, NULL, 0);
+  xTaskCreatePinnedToCore(ReadTempTask, "ReadTempTask", 10240, NULL, 10, &taskHandle, 1);
+  xTaskCreateUniversal(LEDDisplayTask, "LEDDisplayTask", 4096, NULL, 5, NULL, 0);
+  xTaskCreateUniversal(WiFiInspectionTask, "WiFiInspectionTask", 2048, NULL, 6, NULL, 0);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -2530,8 +2544,6 @@ void WiFiSetup() {
   int max_wifi = preferences.getInt("maxwifi", MAX_WIFI_CONNECTION);
   preferences.end();
 
-  //ElegantOTA.begin(&ServerObject);  // 2026.2.23
-
   if (wifimode == "sta") {  // STA mode
     WiFi.mode(WIFI_STA);
     if (CurrentStaSsid != "") {
@@ -2561,25 +2573,13 @@ void WiFiSetup() {
     request->send(200, "application/json", json);
   });
 
-  // patched: キャプティブポータル対策 - 204で返すとOSはポーリングを止める
+
   ServerObject.on("/generate_204", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(204);
+    String ip = String(IPAddressMemory[0]) + "." + String(IPAddressMemory[1]) + "." + String(IPAddressMemory[2]) + "." + String(IPAddressMemory[3]);
+    request->redirect(ip);
   });
-  ServerObject.on("/gen_204", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(204);
-  });
-  ServerObject.on("/connecttest.txt", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(200, "text/plain", "Microsoft Connect Test");
-  });
-  ServerObject.on("/hotspot-detect.html", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(200, "text/html", "<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>");
-  });
-  ServerObject.on("/ncsi.txt", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(200, "text/plain", "Microsoft NCSI");
-  });
-  ServerObject.on("/fwlink", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send(204);
-  });
+
+
 
 // ファームウェアアップロード画面の表示
   ServerObject.on("/update", HTTP_GET, [](AsyncWebServerRequest *request){
@@ -2786,6 +2786,51 @@ double ReadThermoCoupleWithGuard() {
 }
 
 //////////////////////////////////////////////////////////////////////////
+// void SendTemperatureData(int time) {
+//     if (isnan(AverageTemperature) || isinf(AverageTemperature)) {
+//         MySerial.println("異常な温度値のため送信中止");
+//         return;
+//     }
+//     else if (AverageTemperature > 1200) AverageTemperature = 1200;  // 2026.02.18
+//     else if (AverageTemperature < 0) AverageTemperature = 0;
+
+//     StaticJsonDocument<128> json;
+
+//     json["time"] = time;
+//     json["temp"] = roundf(AverageTemperature * 10) / 10.0;
+//     String message;
+//     message.reserve(64);
+//     serializeJson(json, message);
+//     BroadcastMessage(message);
+//     SendUZCPTelemetry(time);
+// }
+
+void BroadcastMessage(String &message) {
+  if (UsbSerial) {
+    Serial.println(message);
+  }
+  else {
+    if (wifiConnected) {  
+      if (webSocket.connectedClients() > 0) {
+        webSocket.broadcastTXT(message);
+      } 
+    }
+  }
+}
+
+void BroadcastMessage(const char* message, size_t len) {
+  if (UsbSerial) {
+    Serial.write((const uint8_t*)message, len); 
+  }
+  else {
+    if (wifiConnected) { 
+      if (webSocket.connectedClients() > 0) {
+        webSocket.broadcastTXT((uint8_t*)message, len);
+      }
+    }
+  }
+}
+
 void SendTemperatureData(int time) {
     if (isnan(AverageTemperature) || isinf(AverageTemperature)) {
         MySerial.println("異常な温度値のため送信中止");
@@ -2794,27 +2839,18 @@ void SendTemperatureData(int time) {
     else if (AverageTemperature > 1200) AverageTemperature = 1200;
     else if (AverageTemperature < 0) AverageTemperature = 0;
 
-    if (!wifiConnected && !UsbSerial) return;
-    if (!UsbSerial && webSocket.connectedClients() == 0) return;
+    StaticJsonDocument<128> json;
+    json["time"] = time;
+    json["temp"] = roundf(AverageTemperature * 10) / 10.0;
 
-    // patched: 送信はUZCP telemetry一本に集約 (Artisan互換はURC側でuzcp.btを読むので不要なら従来JSONは無効化)
-    // 旧Artisan互換が必要なら下の2行を有効化: 
-    // StaticJsonDocument<128> json; json["time"]=time; json["temp"]=roundf(AverageTemperature*10)/10.0; String msg; serializeJson(json,msg); BroadcastMessage(msg);
+    char buf[64];
+    size_t len = serializeJson(json, buf, sizeof(buf));  // ← char配列に直接書き込む
+    buf[len] = '\n';
+    len += 1;
+    BroadcastMessage(buf, len);   
     SendUZCPTelemetry(time);
 }
 
-//////////////////////////////////////////////////////////////////////////
-void BroadcastMessage(String &message) {
-  if (UsbSerial) {
-    MySerial.println(message);
-    return;
-  }
-  if (!wifiConnected) return;
-  if (webSocket.connectedClients() == 0) return; // patched: 誰もいなければ送らない
-  // patched: broadcast前にloopでゴースト掃除を促すのはloop()側で行う
-  webSocket.broadcastTXT(message);
-}
-  
 //////////////////////////////////////////////////////////////////////////
 // UZCP 1.0 telemetry送信
 // 仕様: https://github.com/uzuuzuhonpo/uzcp
@@ -2824,7 +2860,7 @@ void SendUZCPTelemetry(int time) {
     doc["uzcp"]    = "1.0";
     doc["type"]    = "telemetry";
     doc["ts"]      = (double)millis() / 1000.0;
-    doc["src"]     = "uzu-roaster-01";
+    doc["src"]     = "UZ-01";
     doc["dst"]     = "*";
 
     JsonObject data = doc.createNestedObject("data");
@@ -2832,23 +2868,41 @@ void SendUZCPTelemetry(int time) {
     data["elapsed"] = (time >= 0) ? time : 0;
     data["phase"]   = roasting ? "roasting" : "idle";
 
-    String payload;
-    payload.reserve(128);
-    serializeJson(doc, payload);
-    payload += "\n";
-    BroadcastMessage(payload);
+    char buf[200];
+    size_t len = serializeJson(doc, buf, sizeof(buf) - 1);  // -1しといて、\nを足す余白を残す
+    buf[len] = '\n';
+    len += 1;
+    BroadcastMessage(buf, len);
 }
+
+// void SendUZCPTelemetry(int time) {
+//     StaticJsonDocument<256> doc;
+//     doc["uzcp"]    = "1.0";
+//     doc["type"]    = "telemetry";
+//     doc["ts"]      = (double)millis() / 1000.0;
+//     doc["src"]     = "uzu-roaster-01";
+//     doc["dst"]     = "*";
+
+//     JsonObject data = doc.createNestedObject("data");
+//     data["bt"]      = roundf(AverageTemperature * 10) / 10.0;
+//     data["elapsed"] = (time >= 0) ? time : 0;
+//     data["phase"]   = roasting ? "roasting" : "idle";
+
+//     String payload;
+//     payload.reserve(128);
+//     serializeJson(doc, payload);
+//     payload += "\n";
+//     BroadcastMessage(payload);
+// }
 
 //////////////////////////////////////////////////////////////////////////
 void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t * payload, size_t length) {
   if (type == WStype_CONNECTED) {
     webSocketConnected = true;
-    MySerial.printf("[WS] Client %u connected\n", num);
   }
   else if (type == WStype_DISCONNECTED) {
     webSocketConnected = false;
-    webSocket.disconnect(num); // patched: ゾンビ切断を明示的に掃除
-    MySerial.printf("[WS] Client %u disconnected cleaned\n", num);
+    webSocket.disconnect(num);  // 2026.9.11
   }
   else if (type == WStype_TEXT) {
     StaticJsonDocument<256> json;
@@ -2858,8 +2912,6 @@ void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t * payload, size_t leng
       return;
     }
    
-    //MySerial.printf("（（WS RX））%s\n", payload);
-
     // -----------------------------------------------
     // UZCP 1.0 command受信
     // 仕様: https://github.com/uzuuzuhonpo/uzcp
@@ -2879,7 +2931,7 @@ void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t * payload, size_t leng
         ack["uzcp"]   = "1.0";
         ack["type"]   = "ack";
         ack["ref_id"] = id ? id : "";
-        ack["src"]    = "uzu-roaster-01";
+        ack["src"]    = "UZ-01";
         ack["dst"]    = json["src"] | "*";
         ack["ts"]     = (double)millis() / 1000.0;
 
@@ -2929,6 +2981,6 @@ void ControlServo() {
   while(1)
   {
     myservo.write(0);   // サーボを0度に設定
-    delay(500);        // 1秒待機
+     vTaskDelay(pdMS_TO_TICKS(500));
   }
 }
