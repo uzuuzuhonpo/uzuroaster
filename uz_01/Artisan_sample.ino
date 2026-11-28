@@ -6,6 +6,7 @@
 #define ELEGANTOTA_USE_ASYNC_WEBSERVER 1 // OTAアップデート用(実際はElegantoTA.hのdefineを書き換える必要あり)
 #define MOVING_WINDOW_SIZE 20
 #define REMOVE_COUNT 4
+#define MAX_SAVED_SETTINGS 8
 
 #define IP_LED_OFF 0
 #define IP_LED_AP  1
@@ -1068,12 +1069,298 @@ void listDir(fs::FS &fs, const char * dirname, uint8_t levels) {
 }
 
 //////////////////////////////////////////////////////////////////////////
+String SavedSettingKey(const char* prefix, int slot) {
+  return String(prefix) + String(slot);
+}
+
+bool FindSavedSetting(const String& name, int& matchingSlot, int& emptySlot) {
+  matchingSlot = -1;
+  emptySlot = -1;
+  if (!preferences.begin("profiles", true)) {
+    return false;
+  }
+
+  for (int slot = 0; slot < MAX_SAVED_SETTINGS; ++slot) {
+    String nameKey = SavedSettingKey("n", slot);
+    String dataKey = SavedSettingKey("d", slot);
+    String storedName = preferences.getString(nameKey.c_str(), "");
+    String storedData = preferences.getString(dataKey.c_str(), "");
+    if (storedName == name) {
+      matchingSlot = slot;
+    } else if (storedName.length() == 0 && storedData.length() == 0 && emptySlot < 0) {
+      emptySlot = slot;
+    }
+  }
+  preferences.end();
+  return true;
+}
+
+bool SaveCurrentSetting(const String& name, String& error) {
+  int matchingSlot;
+  int emptySlot;
+  if (!FindSavedSetting(name, matchingSlot, emptySlot)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+
+  int slot = matchingSlot >= 0 ? matchingSlot : emptySlot;
+  if (slot < 0) {
+    error = "Maximum saved settings reached (" + String(MAX_SAVED_SETTINGS) + ").";
+    return false;
+  }
+
+  DynamicJsonDocument doc(2048);
+  doc["schema"] = 1;
+
+  JsonObject wifi = doc.createNestedObject("wifi");
+  if (!preferences.begin("wifi", true)) {
+    error = "Could not read WiFi settings.";
+    return false;
+  }
+  wifi["ssid"] = preferences.getString("ssid", Ssid);
+  wifi["pass"] = preferences.getString("pass", Password);
+  wifi["stassid"] = preferences.getString("stassid", StaSsid);
+  wifi["stapass"] = preferences.getString("stapass", StaPass);
+  for (int addressPart = 0; addressPart < 4; ++addressPart) {
+    String key = "address" + String(addressPart);
+    wifi[key] = preferences.getInt(key.c_str(), IPAddressMemory[addressPart]);
+  }
+  wifi["wifi_log"] = preferences.getBool("wifi_log", false);
+  wifi["maxwifi"] = preferences.getInt("maxwifi", MAX_WIFI_CONNECTION);
+  wifi["wifimode"] = preferences.getString("wifimode", "ap");
+  preferences.end();
+
+  JsonObject temperature = doc.createNestedObject("temperature");
+  if (!preferences.begin("temperature", true)) {
+    error = "Could not read temperature settings.";
+    return false;
+  }
+  temperature["interval"] = preferences.getInt("interval", TemperatureInterval);
+  temperature["digit"] = preferences.getInt("digit", TemperatureDigit);
+  temperature["prefix"] = preferences.getString("prefix", Prefix);
+  temperature["suffix"] = preferences.getString("suffix", Suffix);
+  temperature["temp_display"] = preferences.getBool("temp_display", TempDisplay);
+  temperature["simulate_count"] = preferences.getDouble("simulate_count", SimulateCount);
+  temperature["temp_offset"] = preferences.getDouble("temp_offset", TempOffset);
+  temperature["temp_gain"] = preferences.getDouble("temp_gain", TempGain);
+  preferences.end();
+
+  JsonObject function = doc.createNestedObject("function");
+  if (!preferences.begin("function", true)) {
+    error = "Could not read function settings.";
+    return false;
+  }
+  function["bpress"] = preferences.getString("bpress", "templed on#templed off");
+  function["blpress"] = preferences.getString("blpress", "reset");
+  function["ledtemp"] = preferences.getBool("ledtemp", LEDTemperatureDisplay);
+  function["ledip"] = preferences.getInt("ledip", LEDIPDisplay);
+  function["morsemode"] = preferences.getBool("morsemode", morseMode);
+  function["lowpowermode"] = preferences.getInt("lowpowermode", 0) != 0;
+  preferences.end();
+
+  if (doc.overflowed()) {
+    error = "Settings are too large to serialize.";
+    return false;
+  }
+
+  String json;
+  if (serializeJson(doc, json) == 0) {
+    error = "Could not serialize settings as JSON.";
+    return false;
+  }
+
+  if (!preferences.begin("profiles", false)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  String nameKey = SavedSettingKey("n", slot);
+  String dataKey = SavedSettingKey("d", slot);
+  bool stored = preferences.putString(nameKey.c_str(), name) > 0 &&
+                preferences.putString(dataKey.c_str(), json) > 0;
+  preferences.end();
+  if (!stored) {
+    error = "Could not save setting.";
+    return false;
+  }
+  return true;
+}
+
+bool LoadSavedSetting(const String& name, String& error) {
+  int slot;
+  int emptySlot;
+  if (!FindSavedSetting(name, slot, emptySlot)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  if (slot < 0) {
+    error = "Setting not found: " + name;
+    return false;
+  }
+
+  if (!preferences.begin("profiles", true)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  String dataKey = SavedSettingKey("d", slot);
+  String json = preferences.getString(dataKey.c_str(), "");
+  preferences.end();
+
+  DynamicJsonDocument doc(2048);
+  DeserializationError parseError = deserializeJson(doc, json);
+  if (parseError || doc["schema"] != 1 || !doc["wifi"].is<JsonObject>() ||
+      !doc["temperature"].is<JsonObject>() || !doc["function"].is<JsonObject>()) {
+    error = "Saved setting is invalid.";
+    return false;
+  }
+
+  JsonObject wifi = doc["wifi"];
+  JsonObject temperature = doc["temperature"];
+  JsonObject function = doc["function"];
+  const char* requiredWifi[] = {"ssid", "pass", "stassid", "stapass", "address0", "address1", "address2", "address3", "wifi_log", "maxwifi", "wifimode"};
+  const char* requiredTemperature[] = {"interval", "digit", "prefix", "suffix", "temp_display", "simulate_count", "temp_offset", "temp_gain"};
+  const char* requiredFunction[] = {"bpress", "blpress", "ledtemp", "ledip", "morsemode", "lowpowermode"};
+  for (const char* key : requiredWifi) {
+    if (!wifi.containsKey(key)) {
+      error = "Saved setting is incomplete.";
+      return false;
+    }
+  }
+  for (const char* key : requiredTemperature) {
+    if (!temperature.containsKey(key)) {
+      error = "Saved setting is incomplete.";
+      return false;
+    }
+  }
+  for (const char* key : requiredFunction) {
+    if (!function.containsKey(key)) {
+      error = "Saved setting is incomplete.";
+      return false;
+    }
+  }
+
+  bool stored = true;
+  if (!preferences.begin("wifi", false)) {
+    error = "Could not write WiFi settings.";
+    return false;
+  }
+  stored = preferences.putString("ssid", wifi["ssid"].as<String>()) > 0 && stored;
+  stored = preferences.putString("pass", wifi["pass"].as<String>()) > 0 && stored;
+  stored = preferences.putString("stassid", wifi["stassid"].as<String>()) > 0 && stored;
+  stored = preferences.putString("stapass", wifi["stapass"].as<String>()) > 0 && stored;
+  for (int addressPart = 0; addressPart < 4; ++addressPart) {
+    String key = "address" + String(addressPart);
+    stored = preferences.putInt(key.c_str(), wifi[key].as<int>()) > 0 && stored;
+    IPAddressMemory[addressPart] = wifi[key].as<int>();
+  }
+  stored = preferences.putBool("wifi_log", wifi["wifi_log"].as<bool>()) && stored;
+  stored = preferences.putInt("maxwifi", wifi["maxwifi"].as<int>()) > 0 && stored;
+  stored = preferences.putString("wifimode", wifi["wifimode"].as<String>()) > 0 && stored;
+  preferences.end();
+
+  if (!preferences.begin("temperature", false)) {
+    error = "Could not write temperature settings.";
+    return false;
+  }
+  stored = preferences.putInt("interval", temperature["interval"].as<int>()) > 0 && stored;
+  stored = preferences.putInt("digit", temperature["digit"].as<int>()) > 0 && stored;
+  stored = preferences.putString("prefix", temperature["prefix"].as<String>()) > 0 && stored;
+  stored = preferences.putString("suffix", temperature["suffix"].as<String>()) > 0 && stored;
+  stored = preferences.putBool("temp_display", temperature["temp_display"].as<bool>()) && stored;
+  stored = preferences.putDouble("simulate_count", temperature["simulate_count"].as<double>()) > 0 && stored;
+  stored = preferences.putDouble("temp_offset", temperature["temp_offset"].as<double>()) > 0 && stored;
+  stored = preferences.putDouble("temp_gain", temperature["temp_gain"].as<double>()) > 0 && stored;
+  preferences.end();
+
+  if (!preferences.begin("function", false)) {
+    error = "Could not write function settings.";
+    return false;
+  }
+  stored = preferences.putString("bpress", function["bpress"].as<String>()) > 0 && stored;
+  stored = preferences.putString("blpress", function["blpress"].as<String>()) > 0 && stored;
+  stored = preferences.putBool("ledtemp", function["ledtemp"].as<bool>()) && stored;
+  stored = preferences.putInt("ledip", function["ledip"].as<int>()) > 0 && stored;
+  stored = preferences.putBool("morsemode", function["morsemode"].as<bool>()) && stored;
+  stored = preferences.putInt("lowpowermode", function["lowpowermode"].as<bool>() ? 1 : 0) > 0 && stored;
+  preferences.end();
+
+  if (!stored) {
+    error = "Could not completely restore setting.";
+    return false;
+  }
+  return true;
+}
+
+bool DeleteSavedSetting(const String& name, String& error) {
+  int slot;
+  int emptySlot;
+  if (!FindSavedSetting(name, slot, emptySlot)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  if (slot < 0) {
+    error = "Setting not found: " + name;
+    return false;
+  }
+  if (!preferences.begin("profiles", false)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  String nameKey = SavedSettingKey("n", slot);
+  String dataKey = SavedSettingKey("d", slot);
+  bool deleted = preferences.remove(nameKey.c_str()) && preferences.remove(dataKey.c_str());
+  preferences.end();
+  if (!deleted) {
+    error = "Could not delete setting.";
+    return false;
+  }
+  return true;
+}
+
+//////////////////////////////////////////////////////////////////////////
 void CommandProcess(String& command, const uint8_t* params) {
   MorseCommandFeedbackScope morseFeedbackScope(command);
   String str;
   int value;
 
-  if (command.startsWith("reset")) {
+  if (command.startsWith("savesetting ")) {
+    str = command.substring(12);
+    str.trim();
+    String error;
+    if (str.length() == 0) {
+      MySerial.println("Error: savesetting requires a name.");
+    } else if (SaveCurrentSetting(str, error)) {
+      MySerial.println("Setting saved: " + str);
+    } else {
+      MySerial.println("Error: " + error);
+    }
+  }
+  else if (command.startsWith("loadsetting ")) {
+    str = command.substring(12);
+    str.trim();
+    String error;
+    if (str.length() == 0) {
+      MySerial.println("Error: loadsetting requires a name.");
+    } else if (LoadSavedSetting(str, error)) {
+      MySerial.println("Setting loaded: " + str + ". Restarting...");
+      delay(100);
+      ESP.restart();
+    } else {
+      MySerial.println("Error: " + error);
+    }
+  }
+  else if (command.startsWith("delsetting ")) {
+    str = command.substring(11);
+    str.trim();
+    String error;
+    if (str.length() == 0) {
+      MySerial.println("Error: delsetting requires a name.");
+    } else if (DeleteSavedSetting(str, error)) {
+      MySerial.println("Setting deleted: " + str);
+    } else {
+      MySerial.println("Error: " + error);
+    }
+  }
+  else if (command.startsWith("reset")) {
     String arg = command.substring(6);
     if (arg == "all") {
       preferences.begin("wifi", false);
@@ -1900,6 +2187,9 @@ void CommandProcess(String& command, const uint8_t* params) {
   }
   else if (command == "help") {
     MySerial.println("Available commands:");
+    MySerial.println("savesetting <name>- Saves the current persistent settings as JSON (max " + String(MAX_SAVED_SETTINGS) + ").");
+    MySerial.println("loadsetting <name>- Restores a saved setting and restarts the system.");
+    MySerial.println("delsetting <name> - Deletes a saved setting.");
     MySerial.println("reset             - Resets the system and reboots.");
     MySerial.println("reset all         - Resets to factory settings.");
     MySerial.println("wifi <on/off>     - Enables or disables WiFi.");
@@ -1955,7 +2245,7 @@ void CommandProcess(String& command, const uint8_t* params) {
     MySerial.println("wifimode <ap/sta> - changes WiFi mode(AP or STA) and restarts.");
     MySerial.println("maxwifi <number>  - Sets maximum WiFi connection(AP mode).");
     MySerial.println("lowenergy <on/off>- Sets low energy mode.");
-    MySerial.println("morsemode <on/off> - Enables or disables Morse signal UI mode.");
+    MySerial.println("morsemode <on/off>- Enables or disables Morse signal UI mode.");
     MySerial.println("tgain <number>    - Calculates and sets temperture gain - a as [y = ax + b] or displays a if <number> is empty.");
     MySerial.println("tgain reset       - Resets temperture gain to 1.");
     MySerial.println("toffset <number>  - Calculates and sets temperture offset - b as [y = ax + b] or displays b if <number> is empty.");
