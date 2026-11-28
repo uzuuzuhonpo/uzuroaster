@@ -7,6 +7,7 @@
 #define MOVING_WINDOW_SIZE 20
 #define REMOVE_COUNT 4
 #define MAX_SAVED_SETTINGS 8
+#define SAVED_SETTING_SCHEMA 2
 
 #define IP_LED_OFF 0
 #define IP_LED_AP  1
@@ -22,6 +23,8 @@
 #include "esp_pm.h"
 #include <Preferences.h> 
 #include <ArduinoJson.h>
+#include <nvs.h>
+#include <vector>
 //#include "Freenove_WS2812_Lib_for_ESP32.h"
 #include <Update.h>
 #include "esp_ota_ops.h"
@@ -1095,6 +1098,272 @@ bool FindSavedSetting(const String& name, int& matchingSlot, int& emptySlot) {
   return true;
 }
 
+// Add new Preferences namespaces here; keys within them are captured automatically.
+const char* const SettingNamespaces[] = {"wifi", "temperature", "function"};
+const size_t SettingNamespaceCount = sizeof(SettingNamespaces) / sizeof(SettingNamespaces[0]);
+
+bool AppendNvsValue(JsonObject record, nvs_handle_t handle, const nvs_entry_info_t& info, String& error) {
+  record["type"] = static_cast<uint8_t>(info.type);
+  esp_err_t result = ESP_OK;
+
+  switch (info.type) {
+    case NVS_TYPE_U8: {
+      uint8_t value;
+      result = nvs_get_u8(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_I8: {
+      int8_t value;
+      result = nvs_get_i8(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_U16: {
+      uint16_t value;
+      result = nvs_get_u16(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_I16: {
+      int16_t value;
+      result = nvs_get_i16(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_U32: {
+      uint32_t value;
+      result = nvs_get_u32(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_I32: {
+      int32_t value;
+      result = nvs_get_i32(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_U64: {
+      uint64_t value;
+      result = nvs_get_u64(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_I64: {
+      int64_t value;
+      result = nvs_get_i64(handle, info.key, &value);
+      if (result == ESP_OK) record["value"] = value;
+      break;
+    }
+    case NVS_TYPE_STR: {
+      size_t length = 0;
+      result = nvs_get_str(handle, info.key, NULL, &length);
+      if (result != ESP_OK) break;
+      char* value = static_cast<char*>(malloc(length));
+      if (value == NULL) {
+        error = "Not enough memory to read NVS string.";
+        return false;
+      }
+      result = nvs_get_str(handle, info.key, value, &length);
+      if (result == ESP_OK) record["value"] = value;
+      free(value);
+      break;
+    }
+    case NVS_TYPE_BLOB: {
+      size_t length = 0;
+      result = nvs_get_blob(handle, info.key, NULL, &length);
+      if (result != ESP_OK) break;
+      std::vector<uint8_t> value(length);
+      result = nvs_get_blob(handle, info.key, value.data(), &length);
+      if (result == ESP_OK) {
+        JsonArray bytes = record.createNestedArray("value");
+        for (size_t i = 0; i < length; ++i) {
+          bytes.add(value[i]);
+        }
+      }
+      break;
+    }
+    default:
+      error = "Unsupported NVS value type.";
+      return false;
+  }
+
+  if (result != ESP_OK) {
+    error = "Could not read NVS setting.";
+    return false;
+  }
+  return true;
+}
+
+bool SnapshotSettings(JsonDocument& doc, String& error) {
+  JsonArray namespaces = doc.createNestedArray("namespaces");
+  for (size_t namespaceIndex = 0; namespaceIndex < SettingNamespaceCount; ++namespaceIndex) {
+    const char* namespaceName = SettingNamespaces[namespaceIndex];
+    nvs_handle_t handle;
+    esp_err_t openResult = nvs_open(namespaceName, NVS_READONLY, &handle);
+    if (openResult == ESP_ERR_NVS_NOT_FOUND) {
+      JsonObject namespaceEntry = namespaces.add<JsonObject>();
+      namespaceEntry["name"] = namespaceName;
+      namespaceEntry.createNestedObject("entries");
+      continue;
+    }
+    if (openResult != ESP_OK) {
+      error = "Could not open NVS settings namespace.";
+      return false;
+    }
+
+    JsonObject namespaceEntry = namespaces.add<JsonObject>();
+    namespaceEntry["name"] = namespaceName;
+    JsonObject entries = namespaceEntry.createNestedObject("entries");
+
+    nvs_iterator_t iterator = NULL;
+    esp_err_t result = nvs_entry_find_in_handle(handle, NVS_TYPE_ANY, &iterator);
+    while (result == ESP_OK) {
+      nvs_entry_info_t info;
+      result = nvs_entry_info(iterator, &info);
+      if (result != ESP_OK) {
+        break;
+      }
+      JsonObject record = entries.createNestedObject(info.key);
+      if (!AppendNvsValue(record, handle, info, error)) {
+        nvs_release_iterator(iterator);
+        nvs_close(handle);
+        return false;
+      }
+      result = nvs_entry_next(&iterator);
+    }
+    nvs_release_iterator(iterator);
+    nvs_close(handle);
+    if (result != ESP_OK && result != ESP_ERR_NVS_NOT_FOUND) {
+      error = "Could not enumerate NVS settings.";
+      return false;
+    }
+  }
+  return true;
+}
+
+bool IsValidNvsRecord(JsonObjectConst record) {
+  if (!record.containsKey("type") || !record.containsKey("value")) {
+    return false;
+  }
+  int type = record["type"].as<int>();
+  JsonVariantConst value = record["value"];
+  switch (type) {
+    case NVS_TYPE_U8: return value.is<uint8_t>();
+    case NVS_TYPE_I8: return value.is<int8_t>();
+    case NVS_TYPE_U16: return value.is<uint16_t>();
+    case NVS_TYPE_I16: return value.is<int16_t>();
+    case NVS_TYPE_U32: return value.is<uint32_t>();
+    case NVS_TYPE_I32: return value.is<int32_t>();
+    case NVS_TYPE_U64: return value.is<uint64_t>();
+    case NVS_TYPE_I64: return value.is<int64_t>();
+    case NVS_TYPE_STR: return value.is<const char*>();
+    case NVS_TYPE_BLOB: {
+      if (!value.is<JsonArrayConst>()) return false;
+      for (JsonVariantConst byte : value.as<JsonArrayConst>()) {
+        if (!byte.is<uint8_t>()) return false;
+      }
+      return true;
+    }
+    default: return false;
+  }
+}
+
+bool WriteNvsRecord(nvs_handle_t handle, const char* key, JsonObjectConst record) {
+  int type = record["type"].as<int>();
+  JsonVariantConst value = record["value"];
+  switch (type) {
+    case NVS_TYPE_U8: return nvs_set_u8(handle, key, value.as<uint8_t>()) == ESP_OK;
+    case NVS_TYPE_I8: return nvs_set_i8(handle, key, value.as<int8_t>()) == ESP_OK;
+    case NVS_TYPE_U16: return nvs_set_u16(handle, key, value.as<uint16_t>()) == ESP_OK;
+    case NVS_TYPE_I16: return nvs_set_i16(handle, key, value.as<int16_t>()) == ESP_OK;
+    case NVS_TYPE_U32: return nvs_set_u32(handle, key, value.as<uint32_t>()) == ESP_OK;
+    case NVS_TYPE_I32: return nvs_set_i32(handle, key, value.as<int32_t>()) == ESP_OK;
+    case NVS_TYPE_U64: return nvs_set_u64(handle, key, value.as<uint64_t>()) == ESP_OK;
+    case NVS_TYPE_I64: return nvs_set_i64(handle, key, value.as<int64_t>()) == ESP_OK;
+    case NVS_TYPE_STR: return nvs_set_str(handle, key, value.as<const char*>()) == ESP_OK;
+    case NVS_TYPE_BLOB: {
+      JsonArrayConst bytes = value.as<JsonArrayConst>();
+      std::vector<uint8_t> data;
+      data.reserve(bytes.size());
+      for (JsonVariantConst byte : bytes) {
+        data.push_back(byte.as<uint8_t>());
+      }
+      return nvs_set_blob(handle, key, data.data(), data.size()) == ESP_OK;
+    }
+    default: return false;
+  }
+}
+
+bool RestoreSettings(JsonArrayConst namespaces, String& error) {
+  if (namespaces.size() != SettingNamespaceCount) {
+    error = "Saved setting has an invalid namespace list.";
+    return false;
+  }
+  bool found[SettingNamespaceCount] = {};
+  for (JsonObjectConst namespaceEntry : namespaces) {
+    const char* name = namespaceEntry["name"] | "";
+    size_t index = SettingNamespaceCount;
+    for (size_t i = 0; i < SettingNamespaceCount; ++i) {
+      if (strcmp(name, SettingNamespaces[i]) == 0) {
+        index = i;
+        break;
+      }
+    }
+    if (index == SettingNamespaceCount || found[index] ||
+        !namespaceEntry["entries"].is<JsonObjectConst>()) {
+      error = "Saved setting has an invalid namespace list.";
+      return false;
+    }
+    found[index] = true;
+    JsonObjectConst entries = namespaceEntry["entries"];
+    for (JsonPairConst pair : entries) {
+      const char* key = pair.key().c_str();
+      JsonObjectConst record = pair.value().as<JsonObjectConst>();
+      if (strlen(key) >= NVS_KEY_NAME_MAX_SIZE || !IsValidNvsRecord(record)) {
+        error = "Saved setting contains an invalid NVS entry.";
+        return false;
+      }
+    }
+  }
+  for (size_t i = 0; i < SettingNamespaceCount; ++i) {
+    if (!found[i]) {
+      error = "Saved setting is missing an NVS namespace.";
+      return false;
+    }
+  }
+
+  for (JsonObjectConst namespaceEntry : namespaces) {
+    const char* name = namespaceEntry["name"];
+    nvs_handle_t handle;
+    if (nvs_open(name, NVS_READWRITE, &handle) != ESP_OK) {
+      error = "Could not open NVS settings namespace for restore.";
+      return false;
+    }
+    if (nvs_erase_all(handle) != ESP_OK) {
+      nvs_close(handle);
+      error = "Could not clear NVS settings namespace.";
+      return false;
+    }
+    JsonObjectConst entries = namespaceEntry["entries"];
+    for (JsonPairConst pair : entries) {
+      JsonObjectConst record = pair.value().as<JsonObjectConst>();
+      if (!WriteNvsRecord(handle, pair.key().c_str(), record)) {
+        nvs_close(handle);
+        error = "Could not restore NVS setting.";
+        return false;
+      }
+    }
+    esp_err_t result = nvs_commit(handle);
+    nvs_close(handle);
+    if (result != ESP_OK) {
+      error = "Could not commit restored NVS settings.";
+      return false;
+    }
+  }
+  return true;
+}
+
 bool SaveCurrentSetting(const String& name, String& error) {
   int matchingSlot;
   int emptySlot;
@@ -1109,54 +1378,11 @@ bool SaveCurrentSetting(const String& name, String& error) {
     return false;
   }
 
-  DynamicJsonDocument doc(2048);
-  doc["schema"] = 1;
-
-  JsonObject wifi = doc.createNestedObject("wifi");
-  if (!preferences.begin("wifi", true)) {
-    error = "Could not read WiFi settings.";
+  JsonDocument doc;
+  doc["schema"] = SAVED_SETTING_SCHEMA;
+  if (!SnapshotSettings(doc, error)) {
     return false;
   }
-  wifi["ssid"] = preferences.getString("ssid", Ssid);
-  wifi["pass"] = preferences.getString("pass", Password);
-  wifi["stassid"] = preferences.getString("stassid", StaSsid);
-  wifi["stapass"] = preferences.getString("stapass", StaPass);
-  for (int addressPart = 0; addressPart < 4; ++addressPart) {
-    String key = "address" + String(addressPart);
-    wifi[key] = preferences.getInt(key.c_str(), IPAddressMemory[addressPart]);
-  }
-  wifi["wifi_log"] = preferences.getBool("wifi_log", false);
-  wifi["maxwifi"] = preferences.getInt("maxwifi", MAX_WIFI_CONNECTION);
-  wifi["wifimode"] = preferences.getString("wifimode", "ap");
-  preferences.end();
-
-  JsonObject temperature = doc.createNestedObject("temperature");
-  if (!preferences.begin("temperature", true)) {
-    error = "Could not read temperature settings.";
-    return false;
-  }
-  temperature["interval"] = preferences.getInt("interval", TemperatureInterval);
-  temperature["digit"] = preferences.getInt("digit", TemperatureDigit);
-  temperature["prefix"] = preferences.getString("prefix", Prefix);
-  temperature["suffix"] = preferences.getString("suffix", Suffix);
-  temperature["temp_display"] = preferences.getBool("temp_display", TempDisplay);
-  temperature["simulate_count"] = preferences.getDouble("simulate_count", SimulateCount);
-  temperature["temp_offset"] = preferences.getDouble("temp_offset", TempOffset);
-  temperature["temp_gain"] = preferences.getDouble("temp_gain", TempGain);
-  preferences.end();
-
-  JsonObject function = doc.createNestedObject("function");
-  if (!preferences.begin("function", true)) {
-    error = "Could not read function settings.";
-    return false;
-  }
-  function["bpress"] = preferences.getString("bpress", "templed on#templed off");
-  function["blpress"] = preferences.getString("blpress", "reset");
-  function["ledtemp"] = preferences.getBool("ledtemp", LEDTemperatureDisplay);
-  function["ledip"] = preferences.getInt("ledip", LEDIPDisplay);
-  function["morsemode"] = preferences.getBool("morsemode", morseMode);
-  function["lowpowermode"] = preferences.getInt("lowpowermode", 0) != 0;
-  preferences.end();
 
   if (doc.overflowed()) {
     error = "Settings are too large to serialize.";
@@ -1205,89 +1431,14 @@ bool LoadSavedSetting(const String& name, String& error) {
   String json = preferences.getString(dataKey.c_str(), "");
   preferences.end();
 
-  DynamicJsonDocument doc(2048);
+  JsonDocument doc;
   DeserializationError parseError = deserializeJson(doc, json);
-  if (parseError || doc["schema"] != 1 || !doc["wifi"].is<JsonObject>() ||
-      !doc["temperature"].is<JsonObject>() || !doc["function"].is<JsonObject>()) {
+  if (parseError || doc["schema"] != SAVED_SETTING_SCHEMA ||
+      !doc["namespaces"].is<JsonArrayConst>()) {
     error = "Saved setting is invalid.";
     return false;
   }
-
-  JsonObject wifi = doc["wifi"];
-  JsonObject temperature = doc["temperature"];
-  JsonObject function = doc["function"];
-  const char* requiredWifi[] = {"ssid", "pass", "stassid", "stapass", "address0", "address1", "address2", "address3", "wifi_log", "maxwifi", "wifimode"};
-  const char* requiredTemperature[] = {"interval", "digit", "prefix", "suffix", "temp_display", "simulate_count", "temp_offset", "temp_gain"};
-  const char* requiredFunction[] = {"bpress", "blpress", "ledtemp", "ledip", "morsemode", "lowpowermode"};
-  for (const char* key : requiredWifi) {
-    if (!wifi.containsKey(key)) {
-      error = "Saved setting is incomplete.";
-      return false;
-    }
-  }
-  for (const char* key : requiredTemperature) {
-    if (!temperature.containsKey(key)) {
-      error = "Saved setting is incomplete.";
-      return false;
-    }
-  }
-  for (const char* key : requiredFunction) {
-    if (!function.containsKey(key)) {
-      error = "Saved setting is incomplete.";
-      return false;
-    }
-  }
-
-  bool stored = true;
-  if (!preferences.begin("wifi", false)) {
-    error = "Could not write WiFi settings.";
-    return false;
-  }
-  stored = preferences.putString("ssid", wifi["ssid"].as<String>()) > 0 && stored;
-  stored = preferences.putString("pass", wifi["pass"].as<String>()) > 0 && stored;
-  stored = preferences.putString("stassid", wifi["stassid"].as<String>()) > 0 && stored;
-  stored = preferences.putString("stapass", wifi["stapass"].as<String>()) > 0 && stored;
-  for (int addressPart = 0; addressPart < 4; ++addressPart) {
-    String key = "address" + String(addressPart);
-    stored = preferences.putInt(key.c_str(), wifi[key].as<int>()) > 0 && stored;
-    IPAddressMemory[addressPart] = wifi[key].as<int>();
-  }
-  stored = preferences.putBool("wifi_log", wifi["wifi_log"].as<bool>()) && stored;
-  stored = preferences.putInt("maxwifi", wifi["maxwifi"].as<int>()) > 0 && stored;
-  stored = preferences.putString("wifimode", wifi["wifimode"].as<String>()) > 0 && stored;
-  preferences.end();
-
-  if (!preferences.begin("temperature", false)) {
-    error = "Could not write temperature settings.";
-    return false;
-  }
-  stored = preferences.putInt("interval", temperature["interval"].as<int>()) > 0 && stored;
-  stored = preferences.putInt("digit", temperature["digit"].as<int>()) > 0 && stored;
-  stored = preferences.putString("prefix", temperature["prefix"].as<String>()) > 0 && stored;
-  stored = preferences.putString("suffix", temperature["suffix"].as<String>()) > 0 && stored;
-  stored = preferences.putBool("temp_display", temperature["temp_display"].as<bool>()) && stored;
-  stored = preferences.putDouble("simulate_count", temperature["simulate_count"].as<double>()) > 0 && stored;
-  stored = preferences.putDouble("temp_offset", temperature["temp_offset"].as<double>()) > 0 && stored;
-  stored = preferences.putDouble("temp_gain", temperature["temp_gain"].as<double>()) > 0 && stored;
-  preferences.end();
-
-  if (!preferences.begin("function", false)) {
-    error = "Could not write function settings.";
-    return false;
-  }
-  stored = preferences.putString("bpress", function["bpress"].as<String>()) > 0 && stored;
-  stored = preferences.putString("blpress", function["blpress"].as<String>()) > 0 && stored;
-  stored = preferences.putBool("ledtemp", function["ledtemp"].as<bool>()) && stored;
-  stored = preferences.putInt("ledip", function["ledip"].as<int>()) > 0 && stored;
-  stored = preferences.putBool("morsemode", function["morsemode"].as<bool>()) && stored;
-  stored = preferences.putInt("lowpowermode", function["lowpowermode"].as<bool>() ? 1 : 0) > 0 && stored;
-  preferences.end();
-
-  if (!stored) {
-    error = "Could not completely restore setting.";
-    return false;
-  }
-  return true;
+  return RestoreSettings(doc["namespaces"].as<JsonArrayConst>(), error);
 }
 
 bool DeleteSavedSetting(const String& name, String& error) {
