@@ -1089,6 +1089,7 @@ bool FindSavedSetting(const String& name, int& matchingSlot, int& emptySlot) {
   nvs_handle_t handle;
   esp_err_t openResult = nvs_open("profiles", NVS_READONLY, &handle);
   if (openResult == ESP_ERR_NVS_NOT_FOUND) {
+    emptySlot = 0;
     return true;
   }
   if (openResult != ESP_OK) {
@@ -1106,11 +1107,65 @@ bool FindSavedSetting(const String& name, int& matchingSlot, int& emptySlot) {
     String storedData = preferences.getString(dataKey.c_str(), "");
     if (storedName == name) {
       matchingSlot = slot;
-    } else if (storedName.length() == 0 && storedData.length() == 0 && emptySlot < 0) {
+    } else if ((storedName.length() == 0 || storedData.length() == 0) && emptySlot < 0) {
       emptySlot = slot;
     }
   }
   preferences.end();
+  return true;
+}
+
+bool ListSavedSettings(String& error) {
+  nvs_handle_t handle;
+  esp_err_t openResult = nvs_open("profiles", NVS_READONLY, &handle);
+  if (openResult == ESP_ERR_NVS_NOT_FOUND) {
+    MySerial.println("No saved settings.");
+    return true;
+  }
+  if (openResult != ESP_OK) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  nvs_close(handle);
+
+  if (!preferences.begin("profiles", true)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  bool found = false;
+  for (int slot = 0; slot < MAX_SAVED_SETTINGS; ++slot) {
+    String nameKey = SavedSettingKey("n", slot);
+    String dataKey = SavedSettingKey("d", slot);
+    String storedName = preferences.getString(nameKey.c_str(), "");
+    String storedData = preferences.getString(dataKey.c_str(), "");
+    if (storedName.length() == 0 && storedData.length() == 0) {
+      continue;
+    }
+    found = true;
+    if (storedName.length() == 0 || storedData.length() == 0) {
+      MySerial.println("Slot " + String(slot) + ": <incomplete record>");
+    } else {
+      MySerial.println("Slot " + String(slot) + ": " + storedName);
+    }
+  }
+  preferences.end();
+  if (!found) {
+    MySerial.println("No saved settings.");
+  }
+  return true;
+}
+
+bool ClearSavedSettings(String& error) {
+  if (!preferences.begin("profiles", false)) {
+    error = "Could not open settings storage.";
+    return false;
+  }
+  bool cleared = preferences.clear();
+  preferences.end();
+  if (!cleared) {
+    error = "Could not clear saved settings.";
+    return false;
+  }
   return true;
 }
 
@@ -1389,7 +1444,8 @@ bool SaveCurrentSetting(const String& name, String& error) {
   }
   int slot = matchingSlot >= 0 ? matchingSlot : emptySlot;
   if (slot < 0) {
-    error = "Maximum saved settings reached (" + String(MAX_SAVED_SETTINGS) + ").";
+    error = "Maximum saved settings reached (" + String(MAX_SAVED_SETTINGS) +
+            "). Run listsettings and delete one with delsetting <name>.";
     return false;
   }
 
@@ -1494,6 +1550,12 @@ void CommandProcess(String& command, const uint8_t* params) {
       MySerial.println("Error: " + error);
     }
   }
+  else if (command == "listsettings") {
+    String error;
+    if (!ListSavedSettings(error)) {
+      MySerial.println("Error: " + error);
+    }
+  }
   else if (command.startsWith("loadsetting ")) {
     str = command.substring(12);
     str.trim();
@@ -1523,6 +1585,13 @@ void CommandProcess(String& command, const uint8_t* params) {
   else if (command.startsWith("reset")) {
     String arg = command.substring(6);
     if (arg == "all") {
+      String clearError;
+      if (ClearSavedSettings(clearError)) {
+        MySerial.println("Saved settings cleared.");
+      } else {
+        MySerial.println("Error: " + clearError);
+      }
+
       preferences.begin("wifi", false);
       preferences.putString("ssid", Ssid);
       preferences.putString("pass", Password);
@@ -2355,9 +2424,10 @@ void CommandProcess(String& command, const uint8_t* params) {
   }
   else if (command == "help") {
     MySerial.println("Available commands:");
-    MySerial.println("savesetting <name> - Saves persistent settings as JSON (max " + String(MAX_SAVED_SETTINGS) + ").");
-    MySerial.println("loadsetting <name> - Restores a saved setting and restarts the system.");
-    MySerial.println("delsetting <name>  - Deletes a saved setting.");
+    MySerial.println("savesetting <name>- Saves persistent settings as JSON (max " + String(MAX_SAVED_SETTINGS) + ").");
+    MySerial.println("listsettings      - Lists saved settings.");
+    MySerial.println("loadsetting <name>- Restores a saved setting and restarts the system.");
+    MySerial.println("delsetting <name> - Deletes a saved setting.");
     MySerial.println("reset             - Resets the system and reboots.");
     MySerial.println("reset all         - Resets to factory settings.");
     MySerial.println("wifi <on/off>     - Enables or disables WiFi.");
@@ -2413,7 +2483,7 @@ void CommandProcess(String& command, const uint8_t* params) {
     MySerial.println("wifimode <ap/sta> - changes WiFi mode(AP or STA) and restarts.");
     MySerial.println("maxwifi <number>  - Sets maximum WiFi connection(AP mode).");
     MySerial.println("lowenergy <on/off>- Sets low energy mode.");
-    MySerial.println("morsemode <on/off> - Enables or disables Morse signal UI mode.");
+    MySerial.println("morsemode <on/off>- Enables or disables Morse signal UI mode.");
     MySerial.println("tgain <number>    - Calculates and sets temperture gain - a as [y = ax + b] or displays a if <number> is empty.");
     MySerial.println("tgain reset       - Resets temperture gain to 1.");
     MySerial.println("toffset <number>  - Calculates and sets temperture offset - b as [y = ax + b] or displays b if <number> is empty.");
