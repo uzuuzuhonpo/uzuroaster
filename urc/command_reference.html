@@ -396,7 +396,7 @@
         <header>
             <h1>UZU ROASTER コマンドリファレンスガイド</h1>
             <p class="subtitle">コマンド一覧表</p>
-            <div width=100% style="text-align:right"><p>Version 1.4.0</p>
+            <div width=100% style="text-align:right"><p>Version 1.4.2</p>
         </header>
 
         <div class="intro">
@@ -475,7 +475,7 @@
                         <tr>
                             <td><span class="cmd-name">reset all</span></td>
                             <td><code class="cmd-example">reset all</code></td>
-                            <td class="cmd-desc">すべての設定を工場出荷時の状態に戻し、再起動します。Wi-Fi設定などもすべて消去されます。</td>
+                            <td class="cmd-desc">すべての設定を工場出荷時の状態に戻し、再起動します。Wi-Fi設定などに加え、保存済み設定もすべて消去されます。</td>
                         </tr>
                         <tr>
                             <td><span class="cmd-name">lowenergy</span></td>
@@ -484,6 +484,44 @@
                             </td>
                             <td class="cmd-desc">低消費電力モードを有効にします。このモードでは、CPUの動作周波数を落としたりWi-Fiの出力を抑制して
                                 消費電力を抑えることができます。</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- 保存設定コマンド -->
+        <section>
+            <h2><span class="emoji">💾</span> 設定保存コマンド</h2>
+            <div class="table-wrapper category-basic">
+                <table>
+                    <thead>
+                        <tr>
+                            <th style="width: 25%;">コマンド</th>
+                            <th style="width: 25%;">使用例</th>
+                            <th style="width: 50%;">説明</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><span class="cmd-name">savesetting &lt;name&gt;</span></td>
+                            <td><code class="cmd-example">savesetting light-roast</code></td>
+                            <td class="cmd-desc">現在の設定を指定した名前で保存します。保存できる設定は最大4件です。同じ名前を指定すると、その設定を上書きします。</td>
+                        </tr>
+                        <tr>
+                            <td><span class="cmd-name">loadsetting &lt;name&gt;</span></td>
+                            <td><code class="cmd-example">loadsetting light-roast</code></td>
+                            <td class="cmd-desc">指定した名前の設定を読み込み、システムを再起動して反映します。</td>
+                        </tr>
+                        <tr>
+                            <td><span class="cmd-name">delsetting &lt;name&gt;</span></td>
+                            <td><code class="cmd-example">delsetting light-roast</code></td>
+                            <td class="cmd-desc">指定した名前の保存設定を削除します。</td>
+                        </tr>
+                        <tr>
+                            <td><span class="cmd-name">listsettings</span></td>
+                            <td><code class="cmd-example">listsettings</code></td>
+                            <td class="cmd-desc">保存されている設定の名前を一覧表示します。</td>
                         </tr>
                     </tbody>
                 </table>
