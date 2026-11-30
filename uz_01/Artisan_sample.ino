@@ -7,6 +7,7 @@
 #define REMOVE_COUNT 4
 #define MAX_SAVED_SETTINGS 4
 #define SAVED_SETTING_SCHEMA 1
+#define LONG_BUTTON_PUSH_COUNT 300
 
 #define IP_LED_OFF 0
 #define IP_LED_AP  1
@@ -167,6 +168,8 @@ const int ThermoCLK_pin = 18;  // SCK
 const int ServoPWM_pin = 14;
 const int SerialBaudRate = 115200;
 const int bootButtonPin = 0;  // BOOTボタンはGPIO0
+const int LEDPin = 2;         // GPIO2 = 出力に設定
+
 std::vector<std::pair<double, double>> roastProfile;
 
 double lastValidTemp = MIN_TEMPERATURE; // 前回の正常値を保存
@@ -397,6 +400,10 @@ const int romanTable[10][6] = {
 // 3桁の数値をLEDでローマ数字点滅表示する共通関数
 // brightness: LEDの明るさ（桁ごとに変えると桁の区別がしやすい）
 void displayThreeDigitsOnLED(int value, int brightness = 255) {
+  if (value < 0 || value > 999) {
+    ledcWrite_(LEDPin, 0);
+    return;
+  }
   int dgs[3] = { (value / 100) % 10, (value / 10) % 10, value % 10 };
   for (int i = 0; i < 3; i++) {
     if (morseMode) return;
@@ -411,9 +418,9 @@ void displayThreeDigitsOnLED(int value, int brightness = 255) {
       if (morseMode) return;
       int d = romanTable[dgs[i]][p];
       if (d == 0) break;
-      ledcWrite_(2, bright);
+      ledcWrite_(LEDPin, bright);
       vTaskDelay(pdMS_TO_TICKS(d));
-      ledcWrite_(2, 0);
+      ledcWrite_(LEDPin, 0);
       vTaskDelay(pdMS_TO_TICKS(T_G));
     }
     vTaskDelay(pdMS_TO_TICKS(T_D));  // 桁間の休止
@@ -470,7 +477,7 @@ bool morseWait(uint32_t milliseconds) {
   const uint32_t started = millis();
   while (millis() - started < milliseconds) {
     if (morseButtonPressed || !morseMode) {
-      ledcWrite_(2, 0);
+      ledcWrite_(LEDPin, 0);
       return false;
     }
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -489,14 +496,14 @@ void playMorseOutput() {
     const char* code = morseCodeForChar(c);
     if (!code) continue;
     for (size_t symbol = 0; code[symbol] != '\0'; symbol++) {
-      ledcWrite_(2, 255);
+      ledcWrite_(LEDPin, 255);
       if (!morseWait(code[symbol] == '.' ? MORSE_DOT_MS : MORSE_DASH_MS)) return;
-      ledcWrite_(2, 0);
+      ledcWrite_(LEDPin, 0);
       if (code[symbol + 1] != '\0' && !morseWait(MORSE_SYMBOL_GAP_MS)) return;
     }
     if (morseOutputText[i + 1] != '\0' && !morseWait(MORSE_CHARACTER_GAP_MS)) return;
   }
-  ledcWrite_(2, 0);
+  ledcWrite_(LEDPin, 0);
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -507,7 +514,7 @@ void LEDDisplayTask(void *pvParameters) {
     if (morseMode) {
       if (morseButtonPressed) {
         morseOutputActive = false;
-        ledcWrite_(2, 255);
+        ledcWrite_(LEDPin, 255);
         vTaskDelay(pdMS_TO_TICKS(10));
       }
       else if (morseOutputActive || morseOutputPending) {
@@ -517,7 +524,7 @@ void LEDDisplayTask(void *pvParameters) {
         morseOutputActive = false;
       }
       else {
-        ledcWrite_(2, 0);
+        ledcWrite_(LEDPin, 0);
         vTaskDelay(pdMS_TO_TICKS(20));
       }
     }
@@ -533,7 +540,14 @@ void LEDDisplayTask(void *pvParameters) {
     }
     else if (LEDTemperatureDisplay) {
       // 温度表示モード（既存の動作）
-      displayThreeDigitsOnLED((int)AverageTemperature);
+      double temperature = AverageTemperature;
+      if (isnan(temperature) || isinf(temperature) ||
+          temperature < 0.0 || temperature > 999.0) {
+        ledcWrite_(LEDPin, 0);
+        vTaskDelay(pdMS_TO_TICKS(100));
+      } else {
+        displayThreeDigitsOnLED(static_cast<int>(temperature));
+      }
     }
     else {
       // どちらもOFFの時はタスクをスリープ
@@ -775,10 +789,10 @@ void setup() {
 //////////////////////////////////////////////////////////////////////////
 void ControlLED(bool onoff){
   if (onoff) {
-    ledcWrite_(2, 255); // brightnessは0〜255
+    ledcWrite_(LEDPin, 255); // brightnessは0〜255
   }
   else {
-    ledcWrite_(2, 0); // brightnessは0〜255
+    ledcWrite_(LEDPin, 0); // brightnessは0〜255
   }
 }
 
@@ -982,16 +996,37 @@ void readBootButton() {
     return;
   }
 
+  static bool startupButtonStateChecked = false;
+  static bool waitForButtonRelease = false;
+
   morseButtonPressed = false;
   bool State = digitalRead(bootButtonPin); // false: ON / true: OFF
+
+  if (!startupButtonStateChecked) {
+    startupButtonStateChecked = true;
+    if (State == LOW) {
+      waitForButtonRelease = true;
+      LongButtonTimerCount = 0;
+      return;
+    }
+  }
+
+  if (waitForButtonRelease) {
+    if (State == HIGH) {
+      waitForButtonRelease = false;
+      LongButtonTimerCount = 0;
+    }
+    return;
+  }
+
   if (State == false) {
     LongButtonTimerCount++;
-    if (LongButtonTimerCount == 300) { 
+    if (LongButtonTimerCount == LONG_BUTTON_PUSH_COUNT) { 
       if (LongButtonCommandCount > 0) {
         String exec = LongButtonCommands[LongButtonIndex];
         CommandProcess(exec);
         LongButtonIndex = (LongButtonIndex + 1) % LongButtonCommandCount;
-        LongButtonTimerCount = 301; 
+        LongButtonTimerCount = LONG_BUTTON_PUSH_COUNT + 1; 
         MySerial.println(String("Button long press command: ") + exec);
       }
     }
@@ -1029,7 +1064,7 @@ void statusLEDProc() {
 
   if (roasting == true) {
     // 【高速点滅】 160ms周期でチカチカ
-    ledcWrite_(2, ((counterx % 16) < 8) ? 255 : 0);
+    ledcWrite_(LEDPin, ((counterx % 16) < 8) ? 255 : 0);
   }
   else if (wifiConnected || /* webSocketConnected || */ UsbSerial) {  // 2026.2.20 WebSocket接続からWiFi接続でLED点灯に変更
     int phase = counterx % 200; 
@@ -1043,10 +1078,10 @@ void statusLEDProc() {
       int rev_phase = 200 - phase; 
       brightness = (rev_phase * rev_phase) / 78;
     }
-    ledcWrite_(2, brightness);  
+    ledcWrite_(LEDPin, brightness);  
     }
   else {
-    ledcWrite_(2, 0); // 完全消灯
+    ledcWrite_(LEDPin, 0); // 完全消灯
   }
 }
 
@@ -1559,13 +1594,22 @@ void CommandProcess(String& command, const uint8_t* params) {
   else if (command.startsWith("loadsetting ")) {
     str = command.substring(12);
     str.trim();
+    bool doRestart = str.endsWith(" -r");
+    if (doRestart) {
+      str = str.substring(0, str.length() - 3);
+      str.trim();
+    }
     String error;
     if (str.length() == 0) {
       MySerial.println("Error: loadsetting requires a name.");
     } else if (LoadSavedSetting(str, error)) {
-      MySerial.println("Setting loaded: " + str + ". Restarting...");
-      delay(100);
-      ESP.restart();
+      if (doRestart) {
+        MySerial.println("Setting loaded: " + str + ". Restarting...");
+        delay(100);
+        ESP.restart();
+      } else {
+        MySerial.println("Setting loaded: " + str + ". Restart with 'reset' to apply.");
+      }
     } else {
       MySerial.println("Error: " + error);
     }
@@ -1831,21 +1875,28 @@ void CommandProcess(String& command, const uint8_t* params) {
     str.toUpperCase();
     MySerial.println((String)"WiFi: " + str + (String)" mode.");
   }
-  else if (command == "wifimode sta") {
+  else if (command.startsWith("wifimode ")) {
+    str = command.substring(9);
+    str.trim();
+    bool doRestart = str.endsWith(" -r");
+    if (doRestart) {
+      str = str.substring(0, str.length() - 3);
+      str.trim();
+    }
+    if (str != "sta" && str != "ap") {
+      MySerial.println("Error: wifimode requires ap or sta.");
+      return;
+    }
     preferences.begin("wifi", false);
-    preferences.putString("wifimode", "sta");  // STAモードで起動するよう保存
+    preferences.putString("wifimode", str);
     preferences.end();
-    MySerial.println("WiFi: STA mode after restart.");
-    delay(100);
-    ESP.restart();
-  }
-  else if (command == "wifimode ap") {
-    preferences.begin("wifi", false);
-    preferences.putString("wifimode", "ap");   // APモードで起動するよう保存
-    preferences.end();
-    MySerial.println("WiFi: AP mode after restart.");
-    delay(100);
-    ESP.restart(); 
+    if (doRestart) {
+      MySerial.println("WiFi: " + str + " mode. Restarting...");
+      delay(100);
+      ESP.restart();
+    } else {
+      MySerial.println("WiFi: " + str + " mode saved. Restart with 'reset' to apply.");
+    }
   }
   else if (command == "temp on") {
     MySerial.println("Temperature display ON.");
@@ -2211,13 +2262,22 @@ void CommandProcess(String& command, const uint8_t* params) {
   else if (command.startsWith("maxwifi ")) {
     str = command.substring(8);
     str.trim();                          // 前後の空白や改行を削除
+    bool doRestart = str.endsWith(" -r");
+    if (doRestart) {
+      str = str.substring(0, str.length() - 3);
+      str.trim();
+    }
     value = str.toInt();                 // 数値に変換
     preferences.begin("wifi", false);
     preferences.putInt("maxwifi", value);
     preferences.end();
-    MySerial.println("Max WiFi: " + str);
-    delay(100);
-    ESP.restart();
+    if (doRestart) {
+      MySerial.println("Max WiFi: " + str + ". Restarting...");
+      delay(100);
+      ESP.restart();
+    } else {
+      MySerial.println("Max WiFi: " + str + ". Restart with 'reset' to apply.");
+    }
   }
   else if (command.startsWith("ipled ")) {
     str = command.substring(6);
@@ -2242,6 +2302,12 @@ void CommandProcess(String& command, const uint8_t* params) {
   }
   else if (command.startsWith("lowenergy ")) {
     str = command.substring(10);
+    str.trim();
+    bool doRestart = str.endsWith(" -r");
+    if (doRestart) {
+      str = str.substring(0, str.length() - 3);
+      str.trim();
+    }
     bool lpm;
     if (str == "on") {
       lpm = true;
@@ -2250,12 +2316,20 @@ void CommandProcess(String& command, const uint8_t* params) {
     else if (str == "off") {
       lpm = false;
       MySerial.println("Low Energy Mode: OFF");
+    } else {
+      MySerial.println("Error: lowenergy requires on or off.");
+      return;
     }
     preferences.begin("function", false);
     preferences.putInt("lowpowermode", lpm);
     preferences.end();
-    delay(100);
-    ESP.restart();
+    if (doRestart) {
+      MySerial.println("Restarting...");
+      delay(100);
+      ESP.restart();
+    } else {
+      MySerial.println("Restart with 'reset' to apply.");
+    }
   }
   else if (command == "wifiscan") {
     MySerial.println("Scanning WiFi networks...");
@@ -2426,7 +2500,7 @@ void CommandProcess(String& command, const uint8_t* params) {
     MySerial.println("Available commands:");
     MySerial.println("savesetting <name>- Saves persistent settings as JSON (max " + String(MAX_SAVED_SETTINGS) + ").");
     MySerial.println("listsettings      - Lists saved settings.");
-    MySerial.println("loadsetting <name>- Restores a saved setting and restarts the system.");
+    MySerial.println("loadsetting <name> [-r] - Restores a saved setting; -r restarts to apply.");
     MySerial.println("delsetting <name> - Deletes a saved setting.");
     MySerial.println("reset             - Resets the system and reboots.");
     MySerial.println("reset all         - Resets to factory settings.");
@@ -2480,9 +2554,9 @@ void CommandProcess(String& command, const uint8_t* params) {
     MySerial.println("status            - Displays UZU ROASTER status.");
     MySerial.println("status -h         - Displays hardware status.");
     MySerial.println("wifilog <on/off>  - Displays wifi system log.");
-    MySerial.println("wifimode <ap/sta> - changes WiFi mode(AP or STA) and restarts.");
-    MySerial.println("maxwifi <number>  - Sets maximum WiFi connection(AP mode).");
-    MySerial.println("lowenergy <on/off>- Sets low energy mode.");
+    MySerial.println("wifimode <ap/sta> [-r] - Sets WiFi mode; -r restarts to apply.");
+    MySerial.println("maxwifi <number> [-r] - Sets maximum WiFi connections; -r restarts to apply.");
+    MySerial.println("lowenergy <on/off> [-r] - Sets low energy mode; -r restarts to apply.");
     MySerial.println("morsemode <on/off>- Enables or disables Morse signal UI mode.");
     MySerial.println("tgain <number>    - Calculates and sets temperture gain - a as [y = ax + b] or displays a if <number> is empty.");
     MySerial.println("tgain reset       - Resets temperture gain to 1.");
@@ -2805,7 +2879,7 @@ void ThermoCoupleSetup() {
 double ReadThermoCouple() {
   if (thermocouple.readError()) {
     //MySerial.println("Thermocouple error!");
-    return MIN_TEMPERATURE; // Error 熱電対が繋がっていない可能性がる
+    return MIN_TEMPERATURE; // Error 熱電対が繋がっていない可能性がある
   }
 
   double temp = thermocouple.readCelsius();
@@ -2902,16 +2976,18 @@ void BroadcastMessage(const char* message, size_t len) {
 }
 
 void SendTemperatureData(int time) {
-    if (isnan(AverageTemperature) || isinf(AverageTemperature)) {
+    double temp_to_end = AverageTemperature;
+
+    if (isnan(temp_to_end) || isinf(temp_to_end)) {
         MySerial.println("異常な温度値のため送信中止");
         return;
     }
-    else if (AverageTemperature > 1200) AverageTemperature = 1200;
-    else if (AverageTemperature < 0) AverageTemperature = 0;
+    else if (temp_to_end > 1200.0) temp_to_end = 1200.0;
+    else if (temp_to_end < 0.0) temp_to_end = 0.0;
 
     StaticJsonDocument<128> json;
     json["time"] = time;
-    json["temp"] = roundf(AverageTemperature * 10) / 10.0;
+    json["temp"] = roundf(temp_to_end * 10.0) / 10.0;
 
     char buf[64];
     size_t len = serializeJson(json, buf, sizeof(buf));  // ← char配列に直接書き込む

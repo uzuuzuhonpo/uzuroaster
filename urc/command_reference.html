@@ -478,12 +478,12 @@
                             <td class="cmd-desc">すべての設定を工場出荷時の状態に戻し、再起動します。Wi-Fi設定などに加え、保存済み設定もすべて消去されます。</td>
                         </tr>
                         <tr>
-                            <td><span class="cmd-name">lowenergy</span></td>
+                            <td><span class="cmd-name">lowenergy &lt;on/off&gt; [-r]</span></td>
                             <td><code class="cmd-example">lowenergy on</code><br>
-                                <code class="cmd-example">lowenergy off</code>
+                                <code class="cmd-example">lowenergy off -r</code>
                             </td>
-                            <td class="cmd-desc">低消費電力モードを有効にします。このモードでは、CPUの動作周波数を落としたりWi-Fiの出力を抑制して
-                                消費電力を抑えることができます。</td>
+                            <td class="cmd-desc">低消費電力モードの有効・無効を切り替えます。このモードでは、CPUの動作周波数を落としたりWi-Fiの出力を抑制して
+                                消費電力を抑えることができます。設定は保存され、<code>-r</code>を付けた場合のみ再起動して適用します。</td>
                         </tr>
                     </tbody>
                 </table>
@@ -509,9 +509,10 @@
                             <td class="cmd-desc">現在の設定を指定した名前で保存します。保存できる設定は最大4件です。同じ名前を指定すると、その設定を上書きします。</td>
                         </tr>
                         <tr>
-                            <td><span class="cmd-name">loadsetting &lt;name&gt;</span></td>
-                            <td><code class="cmd-example">loadsetting light-roast</code></td>
-                            <td class="cmd-desc">指定した名前の設定を読み込み、システムを再起動して反映します。</td>
+                            <td><span class="cmd-name">loadsetting &lt;name&gt; [-r]</span></td>
+                            <td><code class="cmd-example">loadsetting light-roast</code><br>
+                                <code class="cmd-example">loadsetting light-roast -r</code></td>
+                            <td class="cmd-desc">指定した名前の設定を保存領域へ読み込みます。<code>-r</code>を付けた場合のみ再起動して適用します。付けない場合は、後から<code>reset</code>すると反映されます。</td>
                         </tr>
                         <tr>
                             <td><span class="cmd-name">delsetting &lt;name&gt;</span></td>
@@ -626,28 +627,28 @@
                         </tr>
                        <tr>
                             <td>
-                                <span class="cmd-name">wifimode &lt;ap/sta&gt;</span>
+                                <span class="cmd-name">wifimode &lt;ap/sta&gt; [-r]</span>
                             </td>
                             <td>
                                 <code class="cmd-example">wifimode ap</code><br>
-                                <code class="cmd-example">wifimode sta</code>
+                                <code class="cmd-example">wifimode sta -r</code>
                             </td>
-                            <td class="cmd-desc">Wi-Fiの動作モードを切り替えて再起動します。<br>
+                            <td class="cmd-desc">Wi-Fiの動作モードを設定します。<code>-r</code>を付けた場合のみ再起動して適用します。付けない場合は、後から<code>reset</code>すると反映されます。<br>
                                 <code>wifimode ap</code>：APモード（アドホック接続）に切り替えます。スマホやPCから直接UZU ROASTERのWi-Fiに接続する通常の使い方です。<br>
                                 <code>wifimode sta</code>：STAモード（ルーター接続）に切り替えます。家庭のルーター経由でUZU ROASTERにアクセスしたい場合に使用します。事前に<code>stassid</code>と<code>stapassword</code>の設定が必要です。<br>
-                                ⚠️ モード切り替え後は再起動が行われます。STAモード時のIPアドレスは<code>staip</code>コマンド、またはLED表示（<code>ipled</code>）で確認してください。
+                                STAモード時のIPアドレスは<code>staip</code>コマンド、またはLED表示（<code>ipled</code>）で確認してください。
                             </td>
                         </tr>
                         <tr>
                             <td>
-                                <span class="cmd-name">maxwifi &lt;number&gt;</span>
+                                <span class="cmd-name">maxwifi &lt;number&gt; [-r]</span>
                             </td>
                             <td>
                                 <code class="cmd-example">maxwifi 1</code><br>
-                                <code class="cmd-example">maxwifi 4</code>
+                                <code class="cmd-example">maxwifi 4 -r</code>
                             </td>
                             <td class="cmd-desc">APモード時に同時接続できるWi-Fiクライアントの最大数を設定します。デフォルトは1です。<br>
-                                複数のデバイスから同時にアクセスしたい場合に増やしてください。設定後は再起動が必要です。<br>
+                                複数のデバイスから同時にアクセスしたい場合に増やしてください。<code>-r</code>を付けた場合のみ再起動して適用します。付けない場合は、後から<code>reset</code>すると反映されます。<br>
                                 ⚠️ 接続数を増やすとESP32のメモリ消費が増加したり、安定性が低下する可能性があります。自己責任でご使用ください。
                             </td>
                         </tr>
@@ -859,15 +860,17 @@
                             <td><code class="cmd-example">bpress start</code><br><code class="cmd-example">bpress templed on#templed off</code></td>
                             <td class="cmd-desc">OPTIONボタンを短押ししたときに実行するコマンドを登録します。<br
                                 <strong>【ローテーション機能】</strong><br>
-                                コマンドを「#」で繋ぐことで、最大5個まで登録可能です。ボタンを押すごとに登録した順にコマンドが実行され、最後まで行くと最初に戻ります。<br>
-                                例：<code>bpress cmd1#cmd2#cmd3</code>（1回目でcmd1、2回目でcmd2...）
+                                コマンドを「#」で繋ぐことで、最大5個まで登録可能です。ボタンを押すごとに登録した順にコマンドが実行され、最後まで実行されると最初のコマンドに戻ります。<br>
+                                例：<code>bpress cmd1#cmd2#cmd3</code>（1回目でcmd1、2回目でcmd2...）<br>
+                                リセット系のコマンドを登録した場合、そのコマンドを実行するとリセットと共に内部のカウント数もリセットされて最初のコマンドに戻るので、その後段に設定したコマンドが実行されません。<br>
                             </td>
                         </tr>
                         <tr>
                             <td><span class="cmd-name">blpress &lt;command&gt;</span></td>
                             <td><code class="cmd-example">blpress stop</code><br><code class="cmd-example">blpress start#stop#echo hello</code></td>
                             <td class="cmd-desc">OPTIONボタンを長押し（3秒以上）したときに実行するコマンドを登録します。<br>
-                                短押し同様、「#」を使って最大5個までのコマンドを順番に実行するローテーション設定が可能です
+                                短押し同様、「#」を使って最大5個までのコマンドを順番に実行するローテーション設定が可能です。<br>
+                                リセット系のコマンドを登録した場合、そのコマンドを実行するとリセットと共に内部のカウント数もリセットされて最初のコマンドに戻るので、その後段に設定したコマンドが実行されません。<br>
                             </td>
                         </tr>
                         <tr>
@@ -1002,7 +1005,7 @@
                 <h3>🔧 トラブルシューティング</h3>
                 <ul>
                     <li>コマンドが反応しない場合は、USBケーブルの接続を確認してください。</li>
-                    <li>Wi-Fi設定を変更した後は、念のためUZU ROASTERをリセットしてください。（<code>wifimode</code>のように自動的にリセットするコマンドもあります）</li>
+                    <li>Wi-Fi設定を変更した後は、コマンド末尾に<code>-r</code>を付けるか、後からUZU ROASTERをリセットして設定を反映してください。</li>
                     <li>すべての設定を初期化したい場合は「<code class="cmd-example">reset all</code>」コマンドを使用してください。</li>
                 </ul>
             </div>
