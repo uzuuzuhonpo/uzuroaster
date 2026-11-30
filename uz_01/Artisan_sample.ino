@@ -40,7 +40,7 @@ void QueueMorseFeedback(const String& message);
 // Global Variables
 //////////////////////////////////////////////////////////////////////////
 //■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■
-const String version = "1.4.2";
+const String version = "1.4.3";
 const String CodeName ="Antigua";
 //■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■
 String SerialNumber = "";
