@@ -167,6 +167,10 @@ uzuroaster/
 ├─ LICENSE              # MITライセンス
 ├─ README.md            # このファイル
 │
+└─3d_models
+│  ├─ uzu_roaster.stl  # UZ-01ケース 3Dモデル
+│  └─ button.stl       # UZ-01ボタン 3Dモデル
+│
 ├─artisan
 │  ├─ uz_01_behmor_settings.aset  # Artisan設定ファイル（Behmor）
 │  ├─ uz_01_tc4_settings.aset     # Artisan設定ファイル（TC4）
@@ -184,7 +188,7 @@ uzuroaster/
 ├─urc
 │  ├─ chart.js
 │  ├─ command_reference.html       # コマンドリファレンス
-│  ├─ favicon.ico
+│  ├─ favicon.ico                  # Favicon	
 │  ├─ index.html                   # URC本体
 │  ├─ analytics.html               # 統計・分析ページ
 │  └─ uzu_roaster_manual.html      # マニュアル
